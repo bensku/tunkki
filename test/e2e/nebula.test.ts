@@ -45,22 +45,21 @@ t('endpoints get a certificate signed locally', async () => {
     const outcome = await applyOnce(stack, hosts, () =>
         on('test1', () => {
             const setup = nebula.setup('setup', { localPath: NEBULA_BIN_DIR });
-            const net = nebula.network(
-                'network',
-                {
-                    ...network,
-                    id: 'e2e',
-                    signingCA: ca(network.signingCA),
-                    trustedCAs: network.trustedCAs.map(ca),
-                    routes: {},
-                    virtualIps: {},
-                },
-                { dependencies: [setup.id] },
-            );
+            const def: nebula.Network = {
+                ...network,
+                id: 'e2e',
+                signingCA: ca(network.signingCA),
+                trustedCAs: network.trustedCAs.map(ca),
+                routes: {},
+                virtualIps: {},
+            };
+            const net = nebula.network('network', def, {
+                dependencies: [setup.id],
+            });
             nebula.endpoint(
                 'endpoint',
                 {
-                    network: 'e2e',
+                    network: def,
                     id: ENDPOINT,
                     hostname: 'e2e.nebula.test',
                     groups: ['e2e'],

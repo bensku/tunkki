@@ -431,7 +431,16 @@ describe('podman.containerv2 definition', () => {
                 networks: ['other'],
             });
             c.connectNebula({
-                network: 'net',
+                network: {
+                    id: 'net',
+                    prefix: 'fd00::/48',
+                    dynamicPrefix: 'fd00:0:0:8000::/49',
+                    signingCA: { key: 'ca.key', cert: 'ca.crt' },
+                    trustedCAs: [],
+                    lighthouses: [],
+                    routes: {},
+                    virtualIps: {},
+                },
                 hostname: 'web',
                 groups: [],
                 firewall: [],
@@ -440,7 +449,11 @@ describe('podman.containerv2 definition', () => {
         const task = tasks.find((t) => t.id === 'h1.c');
         expect(task?.state).toMatchObject({ networks: ['other', 'nebula'] });
         const endpoint = tasks.find((t) => t.type === 'nebula.endpoint');
-        expect(endpoint?.state).toMatchObject({ id: 'web', hostname: 'web' });
+        expect(endpoint?.state).toMatchObject({
+            id: 'web',
+            hostname: 'web',
+            network: 'net',
+        });
         expect(task?.deps).toContain(endpoint?.id as string);
     });
 });

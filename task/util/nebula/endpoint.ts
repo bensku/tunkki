@@ -6,13 +6,15 @@ import {
     formatFirewallRule,
     type NebulaFirewall,
 } from './firewall';
-import type { CA, Network, VirtualIP } from './network';
+import type { CA, Network } from './network';
 
 export interface Endpoint {
     /**
-     * Id of the network this endpoint belongs to.
+     * Network this endpoint belongs to. Only the parts that affect this
+     * endpoint are stored, so e.g. changing the network's DNS servers does
+     * not redeploy it.
      */
-    network: string;
+    network: Network;
 
     /**
      * Endpoint id. This is NOT same as hostname, and only needs to be unique
@@ -27,7 +29,8 @@ export interface Endpoint {
 
     /**
      * Overlay IP address for the endpoint. If absent, we'll auto-assign one
-     * from host's pool.
+     * from host's pool. Endpoints without a fixed IP can't be lighthouses,
+     * route gateways or VIP targets.
      */
     ip?: string;
 
@@ -59,7 +62,74 @@ export interface Endpoint {
     enableRoutes?: string[];
 }
 
-export async function endpointToConfig(network: Network, endpoint: Endpoint) {
+/**
+ * What the endpoint task stores: the endpoint, plus everything about its
+ * network that its certificate and config depend on. Network changes that
+ * don't affect the endpoint don't change this, so they don't redeploy it.
+ * The network's prefix and dynamic prefix can't change, so the handler reads
+ * them from the network config on the host instead.
+ */
+export interface EndpointState extends Omit<Endpoint, 'network'> {
+    /**
+     * Network id.
+     */
+    network: string;
+
+    /**
+     * CA that signs the endpoint's certificate.
+     */
+    signingCA: CA;
+
+    /**
+     * Whether this endpoint is one of the network's lighthouses.
+     */
+    lighthouse: boolean;
+
+    /**
+     * Routes and VIPs this endpoint is a gateway for, in CIDR notation. These
+     * go to its certificate's unsafe networks. Sorted, so that reordering
+     * gateways or VIP targets doesn't change them.
+     */
+    unsafeNetworks: string[];
+
+    /**
+     * VIPs that target this endpoint. Sorted.
+     */
+    unsafeAddresses: string[];
+}
+
+/**
+ * Picks the parts of the endpoint's network that affect it.
+ */
+export function endpointState(endpoint: Endpoint): EndpointState {
+    const { network, ...rest } = endpoint;
+    const ip = endpoint.ip;
+    const unsafeNetworks = new Set<string>();
+    const unsafeAddresses = new Set<string>();
+    if (ip) {
+        for (const route of Object.values(network.routes)) {
+            if (route.via.some((via) => via.gateway === ip)) {
+                unsafeNetworks.add(route.route);
+            }
+        }
+        for (const vip of Object.values(network.virtualIps)) {
+            if (vip.targets.includes(ip)) {
+                unsafeNetworks.add(`${vip.vip}/128`); // Same as the route networkToConfig makes
+                unsafeAddresses.add(vip.vip);
+            }
+        }
+    }
+    return {
+        ...rest,
+        network: network.id,
+        signingCA: network.signingCA,
+        lighthouse: network.lighthouses.some((lh) => lh.vpnIp === ip),
+        unsafeNetworks: [...unsafeNetworks].sort(),
+        unsafeAddresses: [...unsafeAddresses].sort(),
+    };
+}
+
+export async function endpointToConfig(endpoint: EndpointState) {
     // Convert simple firewalls to format closer to what Nebula understands
     let firewall: NebulaFirewall;
     if (Array.isArray(endpoint.firewall)) {
@@ -99,7 +169,7 @@ export async function endpointToConfig(network: Network, endpoint: Endpoint) {
             key: `/etc/nebula/endpoints/${endpoint.id}/host.key`,
             _updated_at: Date.now(), // Make sure nebula-netavark reloads, because it won't wartch host.crt or key!
         },
-        lighthouse: network.lighthouses.find((lh) => lh.vpnIp === endpoint.ip)
+        lighthouse: endpoint.lighthouse
             ? {
                   hosts: [], // Override lighthouse hosts, active lighthouse must not have any
                   am_lighthouse: true,
@@ -147,22 +217,8 @@ export async function endpointToConfig(network: Network, endpoint: Endpoint) {
             outbound: firewall.outbound.map(formatFirewallRule),
             inbound: firewall.inbound.map(formatFirewallRule),
         },
-        ...renderUnsafeAddresses(network, endpoint),
-    };
-}
-
-function renderUnsafeAddresses(network: Network, endpoint: Endpoint) {
-    const endpointIp = endpoint.ip;
-    if (!endpointIp) {
-        return {};
-    }
-    return {
-        // Find VIPs that mention this endpoint as targets
-        // Add their VIPs as unsafe_addresses (nebula-netavark specialty) here
-        unsafe_addresses: Object.entries(network.virtualIps)
-            .map(([_, vip]) => vip)
-            .filter((vip) => vip.targets.includes(endpointIp))
-            .map((vip) => vip.vip),
+        // VIPs that target this endpoint (nebula-netavark specialty)
+        unsafe_addresses: endpoint.ip ? endpoint.unsafeAddresses : undefined,
     };
 }
 

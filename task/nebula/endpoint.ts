@@ -6,17 +6,15 @@ import { nebula } from '@bensku/tunkki/task/util';
 import { $ } from 'bun';
 
 interface SignCertReq {
-    endpoint: nebula.Endpoint;
-    signingCA: nebula.CA;
+    endpoint: nebula.EndpointState;
     id: string;
     pubKey: string;
     networks: string[];
-    unsafeNetworks: string[];
 }
 
 interface InstallReq {
     id: string;
-    endpoint: nebula.Endpoint;
+    endpoint: nebula.EndpointState;
     certificate: string;
 }
 
@@ -32,8 +30,9 @@ export interface Output {
 const MAX_CLOCK_SKEW = 60_000;
 
 export const apply = [
-    step<nebula.Endpoint, SignCertReq>('remote', async (state) => {
-        // Load network configuration
+    step<nebula.EndpointState, SignCertReq>('remote', async (state) => {
+        // Load network configuration for its prefixes, which never change
+        // Everything else we need from the network is in our state
         const nebulanet = await Bun.file(
             `/etc/containers/nebula/network/${state.network}.yml`,
         ).json();
@@ -70,26 +69,10 @@ export const apply = [
             id: state.id,
             pubKey,
             networks: [`${ip}/${prefixLen}`],
-            // Filter unsafe routes that this endpoint serves as gateway for
-            // Dedupe, there might be multiple instances of same route but with different via
-            unsafeNetworks: [
-                ...new Set(
-                    Object.entries(nebulanet.named_routes)
-                        .map(([_, route]) => route as nebula.NamedRoute)
-                        .filter(
-                            (route) =>
-                                route.via.find(
-                                    (target) => target.gateway === ip,
-                                ) !== undefined,
-                        )
-                        .map((route) => route.route),
-                ),
-            ],
             endpoint: {
                 ...state,
                 ip,
             },
-            signingCA: network.signingCA,
         };
     }),
     step<SignCertReq, InstallReq>('local', async (state) => {
@@ -101,10 +84,11 @@ export const apply = [
         await Bun.file(pubPath).write(state.pubKey);
 
         // Mint a certificate from it
-        const ca = state.signingCA;
+        const ca = state.endpoint.signingCA;
+        const unsafeNetworks = state.endpoint.unsafeNetworks;
         const crtPath = path.join(tmpDir, 'host.crt');
-        if (state.unsafeNetworks) {
-            await $`nebula-cert sign -in-pub ${pubPath} -ca-crt ${ca.cert} -ca-key ${ca.key} -duration 676000h -name ${state.endpoint.hostname} -groups ${state.endpoint.groups.join(',')} -networks ${state.networks.join(',')} -unsafe-networks ${state.unsafeNetworks.join(',')} -out-crt ${crtPath}`;
+        if (unsafeNetworks.length > 0) {
+            await $`nebula-cert sign -in-pub ${pubPath} -ca-crt ${ca.cert} -ca-key ${ca.key} -duration 676000h -name ${state.endpoint.hostname} -groups ${state.endpoint.groups.join(',')} -networks ${state.networks.join(',')} -unsafe-networks ${unsafeNetworks.join(',')} -out-crt ${crtPath}`;
         } else {
             await $`nebula-cert sign -in-pub ${pubPath} -ca-crt ${ca.cert} -ca-key ${ca.key} -duration 676000h -name ${state.endpoint.hostname} -groups ${state.endpoint.groups.join(',')} -networks ${state.networks.join(',')} -out-crt ${crtPath}`;
         }
@@ -141,17 +125,9 @@ export const apply = [
         }
         await fs.rename(`${crtPath}.new`, crtPath);
 
-        // Load network configuration again, better this than to pass it a few times over wire
-        const nebulanet = await Bun.file(
-            `/etc/containers/nebula/network/${state.endpoint.network}.yml`,
-        ).json();
-        const network: nebula.Network = nebulanet._net;
-
         // Generate and drop config to disk
         await Bun.file(`/etc/containers/nebula/${state.id}.yml`).write(
-            JSON.stringify(
-                await nebula.endpointToConfig(network, state.endpoint),
-            ),
+            JSON.stringify(await nebula.endpointToConfig(state.endpoint)),
         );
 
         return {

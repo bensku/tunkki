@@ -1,7 +1,12 @@
 import * as path from 'node:path';
 import { files, podman, systemd } from '@bensku/tunkki';
-import { combine, type TaskOutput, taskType } from '@bensku/tunkki/task';
-import type { nebula } from '@bensku/tunkki/task/util';
+import {
+    combine,
+    type TaskOutput,
+    type TaskType,
+    taskType,
+} from '@bensku/tunkki/task';
+import { nebula } from '@bensku/tunkki/task/util';
 
 export interface SetupState {
     localPath: string;
@@ -98,11 +103,21 @@ export const network = taskType<nebula.Network, TaskOutput>(
 );
 
 export type Endpoint = nebula.Endpoint;
+export type EndpointState = nebula.EndpointState;
 
-/**
- * Creates a Nebula endpoint, but does not by itself connect it to anything.
- */
-export const endpoint = taskType<nebula.Endpoint, TaskOutput>(
+const endpointImpl = taskType<nebula.EndpointState, TaskOutput>(
     'nebula.endpoint',
     import.meta.resolve('./endpoint'),
 );
+
+/**
+ * Creates a Nebula endpoint, but does not by itself connect it to anything.
+ * The endpoint stores only the parts of its network that affect it, so it is
+ * redeployed when e.g. a VIP starts or stops targeting it, even when the
+ * network is applied by another stack.
+ */
+export const endpoint: TaskType<nebula.Endpoint, TaskOutput> = (
+    id,
+    input,
+    opts,
+) => endpointImpl(id, nebula.endpointState(input), opts);
